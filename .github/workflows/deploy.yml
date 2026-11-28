@@ -1,0 +1,85 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 9 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read portfolio commit
+        id: source
+        run: echo "sha=$(tr -d '[:space:]' < portfolio.sha)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout portfolio
+        uses: actions/checkout@v4
+        with:
+          repository: opZywl/portfolio
+          ref: ${{ steps.source.outputs.sha }}
+          ssh-key: ${{ secrets.PORTFOLIO_DEPLOY_KEY }}
+          path: portfolio
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: portfolio/package-lock.json
+
+      - name: Install dependencies
+        working-directory: portfolio
+        run: npm ci --no-audit --no-fund --loglevel=error
+
+      - name: Other Pages sites
+        id: reserved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          names=$( (gh api "users/${GITHUB_REPOSITORY_OWNER}/repos?per_page=100" --paginate --jq '.[] | select(.has_pages) | .name' | grep -vix "${GITHUB_REPOSITORY_OWNER}.github.io") || true )
+          echo "paths=$(printf '%s\n' "$names" | paste -sd, -)" >> "$GITHUB_OUTPUT"
+          echo "outros sites do Pages: ${names//$'\n'/ }"
+
+      - name: Build static mirror
+        working-directory: portfolio
+        run: node --experimental-strip-types scripts/github-pages/build.mjs
+        env:
+          GITHUB_PAGES_RESERVED_PATHS: ${{ steps.reserved.outputs.paths }}
+          NODE_OPTIONS: '--max-old-space-size=6144'
+
+      - name: Upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: portfolio/out
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
